@@ -178,7 +178,21 @@
   .stat b { display: block; font-size: 24px; color: var(--gold); }
   .stat span { font-size: 14px; color: var(--muted); }
   .note { text-align: center; color: var(--muted); font-size: 15px; margin: 14px 0 0; }
-  .advanced-btn { display: block; margin: 18px auto 24px; font-size: 15px; color: var(--muted); }
+  .advanced-btn { display: block; margin: 12px auto 24px; font-size: 15px; color: var(--muted); }
+  .reminder {
+    display: flex; align-items: center; gap: 12px; width: 100%; margin-top: 14px; padding: 12px 14px;
+    text-align: start; cursor: pointer; color: var(--ink); font: inherit;
+  }
+  .reminder .r-ico { font-size: 22px; flex: none; filter: grayscale(1); opacity: .6; transition: .2s; }
+  .reminder .r-text { flex: 1; min-width: 0; }
+  .reminder .r-text b { display: block; font-size: 16px; color: var(--green-dark); }
+  .reminder .r-text span { display: block; font-size: 13px; color: var(--muted); line-height: 1.5; }
+  .switch { flex: none; width: 50px; height: 30px; border-radius: 999px; background: #d9d4c6; position: relative; transition: background .2s; }
+  .switch i { position: absolute; top: 3px; right: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.2); transition: right .2s; }
+  .reminder[aria-checked="true"] .switch { background: var(--green); }
+  .reminder[aria-checked="true"] .switch i { right: 23px; }
+  .reminder[aria-checked="true"] .r-ico { filter: none; opacity: 1; }
+  .reminder.busy { opacity: .6; pointer-events: none; }
   .adv-field { text-align: start; margin-bottom: 10px; }
   .adv-field input { text-align: center; font-size: 26px; font-weight: 700; letter-spacing: 2px; direction: ltr; padding: 10px; }
   .adv-preview {
@@ -345,6 +359,11 @@
     </div>
     <button class="btn" id="start" type="button">ابدأ جلسة قراءة</button>
     <p class="note" id="h-note" hidden></p>
+    <button class="card reminder" id="reminder" type="button" role="switch" aria-checked="false">
+      <span class="r-ico" aria-hidden="true">🔔</span>
+      <span class="r-text"><b>التذكير اليومي</b><span id="reminder-sub">إشعار الساعة ٨:٣٠ مساءً إن لم تقرأ في يومك</span></span>
+      <span class="switch" aria-hidden="true"><i></i></span>
+    </button>
     <button class="link advanced-btn" id="advanced" type="button">متقدم</button>
   </div>
 </section>
@@ -584,6 +603,7 @@
   setMode("login");
 
   $("logout").onclick = async () => {
+    await reminderOffForThisDevice();   // don't remind a signed-out phone
     await sb.auth.signOut();
     reader = null; session = null;
     setMode("login"); show("s-auth");
@@ -625,6 +645,7 @@
     }
     await renderHome();
     show("s-home");
+    refreshReminder();
     if (openPopup && reader.current_page <= AVAILABLE_PAGES) openSessionPopup();
   }
 
@@ -885,6 +906,96 @@
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
   }
+
+  // ---------- Daily reminder (push notification at 8:30 pm if nothing was read that day) ----------
+  const VAPID_PUBLIC_KEY = "BJjEDU5r5JGrdohixiNrYZMPpK2mcQwN6vrXPnIg7EPqs6L9Fhy6kqXQMqtO-sxknc-Xr2rcTaGYKLEW-ja5Yuw";
+  const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  const b64ToBytes = (s) => {
+    const pad = "=".repeat((4 - (s.length % 4)) % 4);
+    const raw = atob((s + pad).replace(/-/g, "+").replace(/_/g, "/"));
+    return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+  };
+  function setReminderUI(on) {
+    $("reminder").setAttribute("aria-checked", on ? "true" : "false");
+    $("reminder-sub").textContent = on
+      ? "مفعّل: سنذكّرك الساعة ٨:٣٠ مساءً إن لم تقرأ في يومك"
+      : "إشعار الساعة ٨:٣٠ مساءً إن لم تقرأ في يومك";
+  }
+  async function currentSubscription() {
+    if (!pushSupported()) return null;
+    const reg = await navigator.serviceWorker.getRegistration();
+    return reg ? reg.pushManager.getSubscription() : null;
+  }
+  async function refreshReminder() {
+    let on = false;
+    try {
+      const sub = await currentSubscription();
+      if (sub && Notification.permission === "granted") {
+        const { data } = await sb.from("quran_push_subs").select("endpoint").eq("endpoint", sub.endpoint).maybeSingle();
+        on = !!data;
+      }
+    } catch {}
+    setReminderUI(on);
+  }
+  async function reminderOffForThisDevice() {
+    try {
+      const sub = await currentSubscription();
+      if (!sub) return;
+      await sb.rpc("quran_push_unsubscribe", { p_endpoint: sub.endpoint });
+      await sub.unsubscribe();
+    } catch {}
+  }
+  async function reminderOn() {
+    if (isIOS && !isStandalone()) {
+      showInstallHelp();
+      $("ih-sub").textContent = "على الآيفون تعمل الإشعارات بعد تثبيت التطبيق: ثبّته ثم افتحه من الشاشة الرئيسية وفعّل التذكير من هناك.";
+      return;
+    }
+    if (!pushSupported()) { toast("هذا المتصفح لا يدعم الإشعارات"); return; }
+    if (Notification.permission === "denied") {
+      toast("الإشعارات محظورة لهذا التطبيق، فعّلها من إعدادات الهاتف ثم حاول مجددًا"); return;
+    }
+    // Ask first, straight from the tap (iPhone requires this).
+    const perm = await Notification.requestPermission();
+    if (perm !== "granted") { toast("لم يُسمح بالإشعارات"); return; }
+
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(VAPID_PUBLIC_KEY) });
+    const j = sub.toJSON();
+    const tz = (Intl.DateTimeFormat().resolvedOptions().timeZone) || "Asia/Riyadh";
+    const { error } = await sb.rpc("quran_push_subscribe", { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth, p_tz: tz });
+    if (error) throw error;
+    setReminderUI(true);
+    // Confirmation notification, so the reader sees it works on this phone.
+    try {
+      const { data: s } = await sb.auth.getSession();
+      await fetch(`${SUPABASE_URL}/functions/v1/quran-reminder`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", apikey: SUPABASE_KEY, Authorization: `Bearer ${s.session.access_token}` },
+        body: JSON.stringify({ action: "test", endpoint: j.endpoint })
+      });
+    } catch {}
+    toast("تم تفعيل التذكير اليومي");
+  }
+  $("reminder").onclick = async () => {
+    const btn = $("reminder");
+    btn.classList.add("busy");
+    try {
+      if (btn.getAttribute("aria-checked") === "true") {
+        await reminderOffForThisDevice();
+        setReminderUI(false);
+        toast("تم إيقاف التذكير اليومي");
+      } else {
+        await reminderOn();
+      }
+    } catch {
+      toast("تعذّر تغيير التذكير، تحقق من الاتصال وحاول مرة أخرى");
+      refreshReminder();
+    } finally {
+      btn.classList.remove("busy");
+    }
+  };
 
   // ---------- Start ----------
   sb.auth.getSession().then(({ data }) => {

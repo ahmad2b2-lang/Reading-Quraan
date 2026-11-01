@@ -2,7 +2,8 @@
 // App files: network first (so updates show right away), cache as fallback.
 // Quran pages and the font never change: cache first.
 // Supabase and other sites are never touched.
-const CACHE = "reading-quraan-v1";
+// Also shows the daily reading reminder (push notifications).
+const CACHE = "reading-quraan-v2";
 const SHELL = ["./", "index.html", "manifest.webmanifest", "fonts/hafs.18.woff2", "icons/icon-192.png"];
 
 self.addEventListener("install", (e) => {
@@ -40,5 +41,33 @@ self.addEventListener("fetch", (e) => {
         return res;
       })
       .catch(() => caches.match(req).then((hit) => hit || caches.match("index.html")))
+  );
+});
+
+// ---------- Daily reminder ----------
+self.addEventListener("push", (e) => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch { d = { body: e.data && e.data.text() }; }
+  e.waitUntil(
+    self.registration.showNotification(d.title || "ورد القرآن", {
+      body: d.body || "حان وقت وِردك من القرآن",
+      icon: "icons/icon-192.png",
+      badge: "icons/icon-192.png",
+      tag: d.tag || "daily-reminder",
+      lang: "ar",
+      dir: "rtl",
+      data: { url: d.url || "./" },
+    })
+  );
+});
+
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  const target = new URL((e.notification.data && e.notification.data.url) || "./", self.registration.scope).href;
+  e.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => {
+      const open = list.find((c) => c.url.startsWith(self.registration.scope));
+      return open ? open.focus() : self.clients.openWindow(target);
+    })
   );
 });
